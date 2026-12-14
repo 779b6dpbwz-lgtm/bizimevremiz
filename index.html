@@ -111,6 +111,11 @@
       pointer-events: none !important;
       user-select: none !important;
     }
+    .game-lib-card {
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+      background: rgba(15, 23, 42, 0.9) !important;
+    }
   </style>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
@@ -1817,9 +1822,8 @@
         Object.keys(views).forEach((key) => views[key].classList.toggle('hidden', key !== target));
         document.querySelectorAll('.nav-btn').forEach((btn) => btn.classList.toggle('nav-btn-active', btn.dataset.view === target));
         if (target !== 'home') heartLayer.innerHTML = '';
-        if (target === 'games') { resizeCatcherCanvas(); resizeGolfCanvas(); resizePoolCanvas(); }
         if (target === 'world') { if (typeof renderWorldHub === 'function') renderWorldHub(); if (typeof leafletMap !== 'undefined' && leafletMap) setTimeout(() => leafletMap.invalidateSize(), 120); }
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        window.scrollTo(0, 0);
       }
       document.querySelectorAll('.nav-btn').forEach((btn) => btn.addEventListener('click', () => switchView(btn.dataset.view)));
       document.getElementById('brand-home-btn').addEventListener('click', () => switchView('home'));
@@ -3064,7 +3068,7 @@
         const grid = document.getElementById('game-library-grid'); grid.innerHTML = '';
         GAME_CATALOG.filter((g) => (currentCategory === 'all' || g.cat === currentCategory) && g.name.toLowerCase().includes(currentSearch.toLowerCase())).forEach((g) => {
           const card = document.createElement('div');
-          card.className = 'glass-card rounded-3xl overflow-hidden flex flex-col hover:border-purple-400/50 transition-all group';
+          card.className = 'glass-card game-lib-card rounded-3xl overflow-hidden flex flex-col hover:border-purple-400/50 transition-colors group';
           card.innerHTML =
             '<div class="h-24 bg-gradient-to-br ' + g.grad + ' p-4 flex items-center justify-between border-b border-slate-800/60"><span class="text-4xl group-hover:scale-110 transition-transform">' + g.icon + '</span><div class="flex flex-wrap gap-1 justify-end">' +
             g.tags.map((t) => '<span class="text-[10px] px-2 py-0.5 rounded-full bg-slate-950/60 border border-white/10 text-slate-200">' + t + '</span>').join('') +
@@ -3079,11 +3083,14 @@
         const info = GAME_CATALOG.find((x) => x.id === g);
         document.getElementById('active-game-breadcrumb').textContent = info ? (info.icon + ' ' + info.name) : '';
         Object.keys(gamePanels).forEach((k) => { if (gamePanels[k]) gamePanels[k].classList.toggle('hidden', k !== g); });
-        if (g === 'catcher') resizeCatcherCanvas();
-        if (g === 'golf') resizeGolfCanvas();
-        if (g === 'pool') resizePoolCanvas();
-        if (g === 'airhockey') resizeHockeyCanvas();
+        requestAnimationFrame(() => {
+          if (g === 'catcher') resizeCatcherCanvas();
+          if (g === 'golf') resizeGolfCanvas();
+          if (g === 'pool') resizePoolCanvas();
+          if (g === 'airhockey') resizeHockeyCanvas();
+        });
         if (g === 'jigsaw') refreshJigsawPhotoOptions();
+        window.scrollTo(0, 0);
       }
       document.getElementById('back-to-library-btn').addEventListener('click', () => {
         document.getElementById('active-game-stage').classList.add('hidden');
@@ -3100,44 +3107,142 @@
       renderGameLibrary();
 
       // Honest Firebase Realtime Database Online Room Sync (REST + EventSource)
-      let fbDbUrl = loadStore('ne_fb_url', ''), fbRoomCode = loadStore('ne_fb_room', 'NAZ-EREN-2026'), fbSource = null;
+      const CLIENT_TAB_ID = 'tab-' + Math.random().toString(36).slice(2, 10);
+      function readFbCookie() {
+        try {
+          const m = document.cookie.match(/(?:^|; )ne_fb_cfg=([^;]+)/);
+          return m ? JSON.parse(decodeURIComponent(m[1])) : null;
+        } catch (e) { return null; }
+      }
+      function writeFbCookie(url, room) {
+        try {
+          if (!url) { document.cookie = 'ne_fb_cfg=; Max-Age=0; path=/; SameSite=Lax'; return; }
+          const val = encodeURIComponent(JSON.stringify({ url, room }));
+          document.cookie = 'ne_fb_cfg=' + val + '; Max-Age=31536000; path=/; SameSite=Lax';
+        } catch (e) {}
+      }
+      function parseHashFbConfig() {
+        try {
+          const h = window.location.hash || '';
+          if (!h.includes('fb=')) return null;
+          const params = new URLSearchParams(h.replace(/^#/, ''));
+          const fbEnc = params.get('fb');
+          const rm = params.get('room');
+          if (!fbEnc) return null;
+          const decodedUrl = atob(fbEnc);
+          if (!decodedUrl.startsWith('https://')) return null;
+          if (window.history && window.history.replaceState) {
+            window.history.replaceState(null, '', window.location.pathname + window.location.search);
+          }
+          return { url: decodedUrl, room: rm || 'NAZ-EREN-2026' };
+        } catch (e) { return null; }
+      }
+
+      const hashFb = parseHashFbConfig();
+      const cookieFb = readFbCookie();
+      let fbDbUrl = (hashFb && hashFb.url) || loadStore('ne_fb_url', '') || (cookieFb && cookieFb.url) || '';
+      let fbRoomCode = (hashFb && hashFb.room) || loadStore('ne_fb_room', '') || (cookieFb && cookieFb.room) || 'NAZ-EREN-2026';
+      let fbSource = null, fbRetryTimer = null, fbRetryMs = 3000;
       let fbReadyState = { Eren: false, Naz: false };
-      if (fbDbUrl) document.getElementById('fb-db-url').value = fbDbUrl;
+
+      if (fbDbUrl) {
+        saveStore('ne_fb_url', fbDbUrl);
+        saveStore('ne_fb_room', fbRoomCode);
+        writeFbCookie(fbDbUrl, fbRoomCode);
+        document.getElementById('fb-db-url').value = fbDbUrl;
+      }
       document.getElementById('fb-room-code').value = fbRoomCode;
+
       function pushCloudKey(type, payload) {
         if (!fbDbUrl) return;
         const clean = fbDbUrl.replace(/\/+$/, '');
-        fetch(clean + '/rooms/' + encodeURIComponent(fbRoomCode) + '/' + type + '.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload, by: activeUser, ts: Date.now() }) }).catch(() => {});
+        fetch(clean + '/rooms/' + encodeURIComponent(fbRoomCode) + '/' + type + '.json', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ payload, by: activeUser, tabId: CLIENT_TAB_ID, ts: Date.now() })
+        }).catch(() => {});
       }
-      function connectFirebaseRoom(url, room) {
+
+      function applyCloudSnapshot(roomObj) {
+        if (!roomObj || typeof roomObj !== 'object') return;
+        Object.keys(roomObj).forEach((k) => {
+          const entry = roomObj[k];
+          if (entry && entry.tabId !== CLIENT_TAB_ID && entry.payload !== undefined) {
+            handleIncomingSync(k, entry.payload);
+          }
+        });
+      }
+
+      function fetchCloudSnapshotNow() {
+        if (!fbDbUrl) return;
+        const clean = fbDbUrl.replace(/\/+$/, '');
+        fetch(clean + '/rooms/' + encodeURIComponent(fbRoomCode) + '.json')
+          .then((r) => r.ok ? r.json() : null)
+          .then((data) => { if (data) applyCloudSnapshot(data); })
+          .catch(() => {});
+      }
+
+      function connectFirebaseRoom(url, room, silent) {
+        if (fbRetryTimer) { clearTimeout(fbRetryTimer); fbRetryTimer = null; }
         if (fbSource) { fbSource.close(); fbSource = null; }
-        fbDbUrl = url.replace(/\/+$/, ''); fbRoomCode = (room || 'NAZ-EREN-2026').trim().toUpperCase();
-        saveStore('ne_fb_url', fbDbUrl); saveStore('ne_fb_room', fbRoomCode);
+        fbDbUrl = url.replace(/\/+$/, '');
+        fbRoomCode = (room || 'NAZ-EREN-2026').trim().toUpperCase();
+        saveStore('ne_fb_url', fbDbUrl);
+        saveStore('ne_fb_room', fbRoomCode);
+        writeFbCookie(fbDbUrl, fbRoomCode);
+        document.getElementById('fb-db-url').value = fbDbUrl;
+        document.getElementById('fb-room-code').value = fbRoomCode;
+
         try {
           fbSource = new EventSource(fbDbUrl + '/rooms/' + encodeURIComponent(fbRoomCode) + '.json');
+          fbSource.addEventListener('open', () => {
+            fbRetryMs = 3000;
+            document.getElementById('fb-conn-badge').textContent = '🟢 Bulut Oda Bağlı (' + fbRoomCode + ')';
+            document.getElementById('cloud-status-pill').textContent = '🟢 Bulut Oda: ' + fbRoomCode;
+          });
           fbSource.addEventListener('put', (ev) => {
             try {
               const d = JSON.parse(ev.data);
               if (d && d.data && typeof d.data === 'object') {
-                if (d.path === '/') { Object.keys(d.data).forEach((k) => { if (d.data[k] && d.data[k].by !== activeUser) handleIncomingSync(k, d.data[k].payload); }); }
-                else { const k = d.path.replace(/^\//, '').split('/')[0]; if (d.data.by !== activeUser) handleIncomingSync(k, d.data.payload); }
+                if (d.path === '/') {
+                  applyCloudSnapshot(d.data);
+                } else {
+                  const k = d.path.replace(/^\//, '').split('/')[0];
+                  if (d.data.tabId !== CLIENT_TAB_ID && d.data.payload !== undefined) {
+                    handleIncomingSync(k, d.data.payload);
+                  }
+                }
               }
             } catch (e) {}
           });
+          fbSource.onerror = () => {
+            if (!fbDbUrl) return;
+            document.getElementById('fb-conn-badge').textContent = '🟡 Yeniden Bağlanıyor...';
+            document.getElementById('cloud-status-pill').textContent = '🟡 Yeniden Bağlanıyor...';
+            if (fbSource) { fbSource.close(); fbSource = null; }
+            fbRetryTimer = setTimeout(() => {
+              fbRetryMs = Math.min(fbRetryMs * 2, 15000);
+              if (fbDbUrl) connectFirebaseRoom(fbDbUrl, fbRoomCode, true);
+            }, fbRetryMs);
+          };
           document.getElementById('fb-conn-badge').textContent = '🟢 Bulut Oda Bağlı (' + fbRoomCode + ')';
           document.getElementById('cloud-status-pill').textContent = '🟢 Bulut Oda: ' + fbRoomCode;
-          showToast('Firebase odasına bağlanıldı!', 'sky');
-        } catch (e) { showToast('Firebase bağlantısı kurulamadı.', 'purple'); }
+          if (!silent) showToast('Firebase odası kalıcı olarak bağlandı!', 'sky');
+        } catch (e) {
+          if (!silent) showToast('Firebase bağlantısı kurulamadı.', 'purple');
+        }
       }
+
       document.getElementById('fb-connect-form').addEventListener('submit', (e) => {
         e.preventDefault();
         const u = document.getElementById('fb-db-url').value.trim();
         if (!u.startsWith('https://')) { showToast('Geçerli bir https:// Firebase Realtime Database URL girin.', 'purple'); return; }
-        connectFirebaseRoom(u, document.getElementById('fb-room-code').value);
+        connectFirebaseRoom(u, document.getElementById('fb-room-code').value, false);
       });
       document.getElementById('fb-disconnect-btn').addEventListener('click', () => {
+        if (fbRetryTimer) { clearTimeout(fbRetryTimer); fbRetryTimer = null; }
         if (fbSource) { fbSource.close(); fbSource = null; }
-        fbDbUrl = ''; saveStore('ne_fb_url', '');
+        fbDbUrl = ''; saveStore('ne_fb_url', ''); writeFbCookie('', '');
         document.getElementById('fb-conn-badge').textContent = 'Bağlı Değil (Yerel Mod)';
         document.getElementById('cloud-status-pill').textContent = 'Yerel Sekme Modu';
       });
@@ -3148,10 +3253,23 @@
         broadcastUpdate('fbReady', fbReadyState);
       });
       document.getElementById('fb-invite-copy-btn').addEventListener('click', () => {
-        navigator.clipboard?.writeText('Oda Kodu: ' + fbRoomCode + (fbDbUrl ? (' | DB: ' + fbDbUrl) : '')).catch(() => {});
-        showToast('Oda daveti panoya kopyalandı!', 'sky');
+        const base = window.location.href.split('#')[0];
+        const link = fbDbUrl ? (base + '#fb=' + btoa(fbDbUrl) + '&room=' + encodeURIComponent(fbRoomCode)) : ('Oda Kodu: ' + fbRoomCode);
+        navigator.clipboard?.writeText(link).catch(() => {});
+        showToast(fbDbUrl ? 'Tek tıkla otomatik bağlanan davet linki kopyalandı!' : 'Oda kodu panoya kopyalandı!', 'sky');
       });
-      if (fbDbUrl) connectFirebaseRoom(fbDbUrl, fbRoomCode);
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && fbDbUrl) {
+          fetchCloudSnapshotNow();
+          if (!fbSource || fbSource.readyState === 2) connectFirebaseRoom(fbDbUrl, fbRoomCode, true);
+        }
+      });
+      window.addEventListener('online', () => {
+        if (fbDbUrl) { fetchCloudSnapshotNow(); connectFirebaseRoom(fbDbUrl, fbRoomCode, true); }
+      });
+
+      if (fbDbUrl) connectFirebaseRoom(fbDbUrl, fbRoomCode, true);
 
       // =========================================================
       // GAME 1: Amiral Battı (No-Touch Rule + Smart Hunt Bot)
@@ -4951,6 +5069,116 @@
       }
       document.getElementById('room-countdown-btn').addEventListener('click', () => { broadcastUpdate('roomCountdown', { by: activeUser }); runRoomCountdown(activeUser); });
       document.getElementById('room-fallback-countdown-btn').addEventListener('click', () => { broadcastUpdate('roomCountdown', { by: activeUser }); runRoomCountdown(activeUser); });
+
+
+      document.querySelectorAll('.chat-emoji-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const emoji = btn.dataset.emoji;
+          if (!emoji) return;
+          chatMessages.push({
+            id: 'cm-' + Date.now(),
+            sender: activeUser,
+            text: emoji,
+            time: new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })
+          });
+          saveStore('ne_live_chat', chatMessages);
+          broadcastUpdate('chat', chatMessages);
+          renderLiveChat();
+        });
+      });
+
+      // =========================================================
+      // Canlı Oda Mikrofon & WebRTC Sesli Görüşme
+      // =========================================================
+      let rtcPeer = null, localMicStream = null, micMeterRaf = null, micAudioCtx = null;
+      const micBtn = document.getElementById('mic-toggle-btn');
+      const micBar = document.getElementById('mic-status-bar');
+      const micStatusText = document.getElementById('mic-status-text');
+      const micLevelBar = document.getElementById('mic-level-bar');
+      const remoteAudio = document.getElementById('remote-room-audio');
+
+      function stopMicAndRtc() {
+        if (micMeterRaf) { cancelAnimationFrame(micMeterRaf); micMeterRaf = null; }
+        if (micAudioCtx) { try { micAudioCtx.close(); } catch (e) {} micAudioCtx = null; }
+        if (localMicStream) { localMicStream.getTracks().forEach((t) => t.stop()); localMicStream = null; }
+        if (rtcPeer) { try { rtcPeer.close(); } catch (e) {} rtcPeer = null; }
+        if (micBtn) {
+          micBtn.textContent = '🎙️ Mikrofonu Aç';
+          micBtn.className = 'px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 hover:border-emerald-400 text-xs text-slate-200 font-medium';
+        }
+        if (micBar) micBar.classList.add('hidden');
+        if (micLevelBar) micLevelBar.style.width = '0%';
+      }
+
+      async function setupRtcPeer(isInitiator) {
+        if (rtcPeer) { try { rtcPeer.close(); } catch (e) {} }
+        const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+        rtcPeer = pc;
+        if (localMicStream) {
+          localMicStream.getTracks().forEach((track) => pc.addTrack(track, localMicStream));
+        }
+        pc.onicecandidate = (ev) => {
+          if (ev.candidate) broadcastUpdate('rtcIce', ev.candidate);
+        };
+        pc.ontrack = (ev) => {
+          if (remoteAudio && ev.streams && ev.streams[0]) {
+            remoteAudio.srcObject = ev.streams[0];
+            remoteAudio.play().catch(() => {});
+            showToast('Karşı tarafın sesi bağlandı!', 'sky');
+          }
+        };
+        if (isInitiator) {
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          broadcastUpdate('rtcOffer', offer);
+        }
+        return pc;
+      }
+
+      micBtn.addEventListener('click', async () => {
+        if (localMicStream) {
+          stopMicAndRtc();
+          showToast('Mikrofon kapatıldı.', 'purple');
+          return;
+        }
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          showToast('Mikrofon için siteyi HTTPS üzerinden açmanız ve izin vermeniz gerekir.', 'purple');
+          return;
+        }
+        try {
+          localMicStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+          micBtn.textContent = '🔴 Mikrofonu Kapat';
+          micBtn.className = 'px-3 py-1.5 rounded-xl bg-rose-500/25 border border-rose-400/50 text-xs text-rose-200 font-semibold';
+          micBar.classList.remove('hidden');
+          micStatusText.textContent = '🎙️ Mikrofon aktif (' + activeUser + ' konuşuyor)';
+
+          try {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (AC) {
+              micAudioCtx = new AC();
+              const src = micAudioCtx.createMediaStreamSource(localMicStream);
+              const analyser = micAudioCtx.createAnalyser();
+              analyser.fftSize = 64;
+              src.connect(analyser);
+              const data = new Uint8Array(analyser.frequencyBinCount);
+              const updateLevel = () => {
+                if (!localMicStream) return;
+                analyser.getByteFrequencyData(data);
+                const avg = data.reduce((a, b) => a + b, 0) / data.length;
+                micLevelBar.style.width = Math.min(100, Math.round((avg / 128) * 100)) + '%';
+                micMeterRaf = requestAnimationFrame(updateLevel);
+              };
+              updateLevel();
+            }
+          } catch (e) {}
+
+          await setupRtcPeer(true);
+          showToast('Mikrofon açıldı! Karşı taraf odadaysa ses bağlanır.', 'sky');
+        } catch (err) {
+          stopMicAndRtc();
+          showToast('Mikrofon izni verilmedi veya cihaz bulunamadı.', 'purple');
+        }
+      });
 
       // =========================================================
       // Unified Cross-Tab Sync Listener
